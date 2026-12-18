@@ -12,6 +12,12 @@ EMBEDDING_BATCH_SIZE = 2
 UPSERT_BATCH_SIZE = 100
 
 
+def pinecone_namespace(namespace: str = "") -> str:
+    if os.getenv("TESTING") == "true":
+        return f"rag-security-testing-{namespace}" if namespace else "rag-security-testing"
+    return namespace
+
+
 def _embed_batch(texts: list[str], input_type: str = "passage") -> list[list[float]]:
     for attempt in range(3):
         response = requests.post(
@@ -60,7 +66,12 @@ def embed(chunks: list[dict]) -> tuple[list[dict], list[list[float]]]:
     return sparse_vectors, dense_vectors
 
 
-def upsert(chunks: list[dict], sparse_vectors: list[dict], dense_vectors: list[list[float]]) -> None:
+def upsert(
+    chunks: list[dict],
+    sparse_vectors: list[dict],
+    dense_vectors: list[list[float]],
+    namespace: str = "",
+) -> None:
     if len(chunks) != len(sparse_vectors) or len(chunks) != len(dense_vectors):
         raise ValueError("Each chunk must have one sparse and one dense vector")
 
@@ -84,11 +95,11 @@ def upsert(chunks: list[dict], sparse_vectors: list[dict], dense_vectors: list[l
     for start in range(0, len(vectors), UPSERT_BATCH_SIZE):
         index.upsert(
             vectors=vectors[start : start + UPSERT_BATCH_SIZE],
-            namespace="rag-security-testing" if os.getenv("TESTING") == "true" else "",
+            namespace=pinecone_namespace(namespace),
         )
 
 
-def embed_and_upsert(chunks: list[dict]) -> None:
+def embed_and_upsert(chunks: list[dict], namespace: str = "") -> None:
     if not chunks:
         return
 
@@ -98,4 +109,4 @@ def embed_and_upsert(chunks: list[dict]) -> None:
         sparse_vectors.extend(batch_sparse)
         dense_vectors.extend(batch_dense)
 
-    upsert(chunks, sparse_vectors, dense_vectors)
+    upsert(chunks, sparse_vectors, dense_vectors, namespace)

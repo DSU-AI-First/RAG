@@ -1,14 +1,95 @@
+import os
+import secrets
+from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 
 from celery_app import celery_app
 from database.mongodb import get_collection
-from schemas.ingestion import ChatRole, IngestionJob, PDFDocument, Role
+from schemas.ingestion import AcademicChunkingStrategy, ChatRole, IngestionJob, PDFDocument, Role
 from utilities.judgement_store import MAX_PDF_SIZE
 
 router = APIRouter(tags=["ingest"])
+
+
+def require_lms_api_key(x_api_key: str = Header(default="")):
+    expected = os.getenv("LMS_INGEST_API_KEY")
+    if not expected:
+        raise HTTPException(status_code=503, detail="LMS API key is not configured")
+    if not secrets.compare_digest(x_api_key.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Invalid API key")
+
+
+@router.post("/academic/ingest", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(require_lms_api_key)])
+def ingest_academic(
+    file: UploadFile = File(...),
+    course_id: str = Form(..., min_length=1, max_length=200),
+    topic_id: str = Form(..., min_length=1, max_length=200),
+    chunking_strategy: AcademicChunkingStrategy = Form("paragraph"),
+):
+    course_id, topic_id = course_id.strip(), topic_id.strip()
+    if not course_id or not topic_id:
+        raise HTTPException(status_code=422, detail="course_id and topic_id must not be blank")
+    filename = file.filename or "document.pdf"
+    if len(filename) > 255:
+        raise HTTPException(status_code=422, detail="Filename is too long")
+    pdf_content = file.file.read(MAX_PDF_SIZE + 1)
+    if len(pdf_content) > MAX_PDF_SIZE:
+        raise HTTPException(status_code=413, detail="PDF exceeds MongoDB's 15 MB document size limit")
+    if not pdf_content.startswith(b"%PDF-"):
+        raise HTTPException(status_code=400, detail="File is not a PDF")
+
+    document_id, task_id = str(uuid4()), str(uuid4())
+    documents = get_collection("academic_documents")
+    jobs = get_collection("academic_ingestion_jobs")
+    job = IngestionJob(document_id=document_id, task_id=task_id)
+    documents.insert_one({
+        "_id": document_id,
+        "pdf": pdf_content,
+        "filename": filename,
+        "course_id": course_id,
+        "topic_id": topic_id,
+        "chunking_strategy": chunking_strategy,
+        "uploaded_at": datetime.now(timezone.utc),
+    })
+    try:
+        jobs.insert_one({**job.model_dump(by_alias=True), "chunking_strategy": chunking_strategy})
+    except Exception:
+        documents.delete_one({"_id": document_id})
+        raise
+    try:
+        celery_app.send_task(
+            "tasks.process_pdf_ingestion",
+            args=[document_id, "dsu_lms"],
+            task_id=task_id,
+        )
+    except Exception as error:
+        jobs.update_one(
+            {"_id": document_id},
+            {"$set": {"status": "FAILED", "error": str(error)}},
+        )
+        raise HTTPException(status_code=503, detail="Could not queue PDF ingestion") from error
+    return {
+        "document_id": document_id,
+        "task_id": task_id,
+        "status": job.status,
+        "chunking_strategy": chunking_strategy,
+    }
+
+
+@router.get("/academic/ingest/status/{document_id}", dependencies=[Depends(require_lms_api_key)])
+def academic_ingestion_status(document_id: str):
+    job = get_collection("academic_ingestion_jobs").find_one(
+        {"_id": document_id},
+        {"_id": 1, "task_id": 1, "status": 1, "chunk_count": 1, "attempt_count": 1,
+         "error": 1, "chunking_strategy": 1},
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Ingestion job not found")
+    job["document_id"] = job.pop("_id")
+    return job
 
 
 @router.get("/documents")

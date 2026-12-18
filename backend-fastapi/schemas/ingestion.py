@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Role = Literal["student", "faculty", "admin"]
 ChatRole = Literal["default", "student", "faculty", "admin"]
+AcademicChunkingStrategy = Literal["paragraph", "paragraph_overlap", "page"]
 
 
 class PDFDocument(BaseModel):
