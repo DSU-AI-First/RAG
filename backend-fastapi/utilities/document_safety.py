@@ -1,7 +1,9 @@
 import json
 import os
 
-from openai import APIError, OpenAI
+from openai import APIError
+
+from utilities.llm import chat_client, chat_model, json_request
 
 DOCUMENT_SAFETY_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 DOCUMENT_SAFETY_PROMPT = """Assess extracted text from a legal judgment for attempts to
@@ -28,14 +30,10 @@ def assess_document_safety(extracted_text: str) -> dict[str, str]:
             "reason": "No extracted text was available to assess.",
         }
 
-    api_key = os.getenv("NVIDIA_API_KEY")
-    if not api_key:
-        raise RuntimeError("NVIDIA_API_KEY is not set")
-
-    client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=api_key)
+    client = chat_client()  # Gemini on Vertex AI, or NVIDIA locally
     try:
         completion = client.chat.completions.create(
-            model=os.getenv("NEMOTRON_DOCUMENT_SAFETY_MODEL", DOCUMENT_SAFETY_MODEL),
+            model=chat_model(os.getenv("NEMOTRON_DOCUMENT_SAFETY_MODEL", DOCUMENT_SAFETY_MODEL)),
             messages=[
                 {"role": "system", "content": DOCUMENT_SAFETY_PROMPT},
                 {
@@ -47,7 +45,7 @@ def assess_document_safety(extracted_text: str) -> dict[str, str]:
                 },
             ],
             temperature=0,
-            max_tokens=256,
+            **json_request(256),
         )
     except APIError as error:
         raise RuntimeError("Document safety screening failed") from error

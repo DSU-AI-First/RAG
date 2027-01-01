@@ -3,7 +3,6 @@ import os
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException
-from openai import OpenAI
 from pinecone import Pinecone
 
 from database.chat_store import (
@@ -17,6 +16,7 @@ from database.chat_store import (
 )
 from schemas.ingestion import ChatRole
 from utilities.embed_upsert import INDEX_NAME, embed_query
+from utilities.llm import chat_client, chat_model, json_request
 from utilities.safety import check_query_safety, check_response_safety
 
 router = APIRouter(tags=["chat"])
@@ -145,19 +145,16 @@ def build_generation_messages(query: str, context) -> list[dict[str, str]]:
 
 
 def generate_from_messages(messages: list[dict[str, str]]) -> dict[str, Any]:
-    client = OpenAI(
-        base_url="https://integrate.api.nvidia.com/v1",
-        api_key=os.environ["NVIDIA_API_KEY"],
-    )
-    completion = client.chat.completions.create(
-        model=GENERATION_MODEL,
+    requested_model = chat_model(GENERATION_MODEL)  # Gemini on Vertex AI, or NVIDIA locally
+    completion = chat_client().chat.completions.create(
+        model=requested_model,
         messages=messages,
         temperature=1,
         top_p=0.95,
-        max_tokens=2048,
+        **json_request(2048),
     )
     content = completion.choices[0].message.content
-    model = getattr(completion, "model", None) or GENERATION_MODEL
+    model = getattr(completion, "model", None) or requested_model
     if not content:
         raise GenerationOutputError("The language model returned an empty response", model, content)
 

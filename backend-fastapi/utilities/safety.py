@@ -2,7 +2,9 @@ import json
 import os
 
 from fastapi import HTTPException
-from openai import APIError, OpenAI
+from openai import APIError
+
+from utilities.llm import chat_client, chat_model, json_request
 
 QUERY_SAFETY_MODEL = "nvidia/llama-3.1-nemotron-safety-guard-8b-v3"
 RESPONSE_SAFETY_MODEL = "nvidia/llama-3.1-nemotron-safety-guard-8b-v3"
@@ -30,17 +32,16 @@ Return only JSON with "User Safety" and "Response Safety" set to "safe" or "unsa
 
 
 def _check_safety(model_env: str, model: str, prompt: str, text: str, rating: str) -> bool:
-    api_key = os.getenv("NVIDIA_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="NVIDIA_API_KEY is not set")
-
-    client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=api_key)
+    try:
+        client = chat_client()  # Gemini on Vertex AI, or NVIDIA locally
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
     try:
         completion = client.chat.completions.create(
-            model=os.getenv(model_env, model),
+            model=chat_model(os.getenv(model_env, model)),
             messages=[{"role": "user", "content": f"{prompt}\n\n{text}"}],
             temperature=0,
-            max_tokens=128,
+            **json_request(128),
         )
     except APIError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
