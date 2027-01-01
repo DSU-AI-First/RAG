@@ -1,15 +1,18 @@
 import os
 import secrets
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 
-from celery_app import celery_app
+from pydantic import BaseModel
+
 from database.mongodb import get_collection
 from schemas.ingestion import AcademicChunkingStrategy, ChatRole, IngestionJob, PDFDocument, Role
+from tasks import MAX_RETRIES, ingest_document, record_failed_attempt
 from utilities.judgement_store import MAX_PDF_SIZE
+from utilities.task_queue import enqueue_ingestion
 
 router = APIRouter(tags=["ingest"])
 
@@ -60,11 +63,7 @@ def ingest_academic(
         documents.delete_one({"_id": document_id})
         raise
     try:
-        celery_app.send_task(
-            "tasks.process_pdf_ingestion",
-            args=[document_id, "dsu_lms"],
-            task_id=task_id,
-        )
+        enqueue_ingestion(document_id, task_id, domain="dsu_lms")
     except Exception as error:
         jobs.update_one(
             {"_id": document_id},
@@ -192,11 +191,7 @@ def ingest(
             raise
 
         try:
-            celery_app.send_task(
-                "tasks.process_pdf_ingestion",
-                args=[document_id],
-                task_id=task_id,
-            )
+            enqueue_ingestion(document_id, task_id)
         except Exception as error:
             jobs.update_one(
                 {"_id": document_id},
@@ -256,3 +251,25 @@ def judgment_source(chunk_id: str, role: ChatRole = Header(alias="X-User-Role"))
             "Cache-Control": "private, no-store",
         },
     )
+
+
+class IngestionTask(BaseModel):
+    document_id: str
+    domain: Literal["sci_2025", "dsu_lms"] = "sci_2025"
+
+
+@router.post("/internal/ingest", dependencies=[Depends(require_lms_api_key)])
+def run_ingestion_task(
+    task: IngestionTask,
+    retry_count: int = Header(default=0, alias="X-CloudTasks-TaskRetryCount"),
+):
+    """Cloud Tasks target: one ingestion attempt. A 500 asks Cloud Tasks to retry; the last failure is recorded."""
+    try:
+        ingest_document(task.document_id, task.domain)
+    except Exception as error:
+        final = retry_count >= MAX_RETRIES
+        record_failed_attempt(task.document_id, task.domain, retry_count + 1, error, final)
+        if not final:
+            raise HTTPException(status_code=500, detail="Ingestion attempt failed, will retry") from error
+        return {"status": "FAILED"}
+    return {"status": "DONE"}

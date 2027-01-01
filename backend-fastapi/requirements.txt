@@ -10,3 +10,5 @@ openai
 pymongo[srv]
 python-dotenv
 sentence-transformers
+google-genai
+google-cloud-tasks

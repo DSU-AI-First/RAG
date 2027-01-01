@@ -63,8 +63,8 @@ class AcademicIngestionTests(unittest.TestCase):
         documents, jobs = MagicMock(), MagicMock()
         collections = {"academic_documents": documents, "academic_ingestion_jobs": jobs}
         with patch("routers.ingest_api.get_collection", side_effect=collections.get), patch(
-            "routers.ingest_api.celery_app.send_task"
-        ) as send_task:
+            "routers.ingest_api.enqueue_ingestion"
+        ) as enqueue:
             response = self.client.post(
                 "/academic/ingest",
                 headers={"X-API-Key": "test-key"},
@@ -78,14 +78,15 @@ class AcademicIngestionTests(unittest.TestCase):
         self.assertEqual(document["chunking_strategy"], "paragraph")
         self.assertEqual(response.json()["chunking_strategy"], "paragraph")
         self.assertEqual(document["_id"], response.json()["document_id"])
-        self.assertEqual(send_task.call_args.kwargs["args"], [document["_id"], "dsu_lms"])
+        self.assertEqual(enqueue.call_args.args[0], document["_id"])
+        self.assertEqual(enqueue.call_args.kwargs["domain"], "dsu_lms")
         jobs.insert_one.assert_called_once()
 
     def test_selected_strategy_is_saved_and_invalid_strategy_is_rejected(self):
         documents, jobs = MagicMock(), MagicMock()
         collections = {"academic_documents": documents, "academic_ingestion_jobs": jobs}
         with patch("routers.ingest_api.get_collection", side_effect=collections.get), patch(
-            "routers.ingest_api.celery_app.send_task"
+            "routers.ingest_api.enqueue_ingestion"
         ):
             for strategy in ("paragraph_overlap", "page", "invalid"):
                 with self.subTest(strategy=strategy):
@@ -154,7 +155,7 @@ class AcademicIngestionTests(unittest.TestCase):
         documents, jobs = MagicMock(), MagicMock()
         collections = {"academic_documents": documents, "academic_ingestion_jobs": jobs}
         with patch("routers.ingest_api.get_collection", side_effect=collections.get), patch(
-            "routers.ingest_api.celery_app.send_task", side_effect=ConnectionError("broker unavailable")
+            "routers.ingest_api.enqueue_ingestion", side_effect=ConnectionError("broker unavailable")
         ):
             response = self.client.post(
                 "/academic/ingest",

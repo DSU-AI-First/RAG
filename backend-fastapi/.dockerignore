@@ -1,0 +1,7 @@
+# Keep local files out of the Cloud Run image.
+__pycache__/
+.pytest_cache/
+*.log
+.env
+tests/
+sample/
