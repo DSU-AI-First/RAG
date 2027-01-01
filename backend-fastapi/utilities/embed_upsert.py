@@ -27,6 +27,12 @@ def pinecone_namespace(namespace: str = "") -> str:
     return namespace
 
 
+@lru_cache(maxsize=1)
+def _bm25() -> BM25Encoder:
+    """Load the default BM25 params once per process instead of on every request."""
+    return BM25Encoder.default()
+
+
 def _embed_batch(texts: list[str], input_type: str = "passage") -> list[list[float]]:
     """Embed texts with the configured provider."""
     if EMBEDDING_PROVIDER == "gemini":
@@ -34,25 +40,21 @@ def _embed_batch(texts: list[str], input_type: str = "passage") -> list[list[flo
     return _nvidia_embed_batch(texts, input_type)
 
 
-@lru_cache(maxsize=1)
-def _gemini_client():
-    """Gemini client; Vertex AI project and region come from the GOOGLE_* env vars."""
-    from google import genai
-
-    return genai.Client()
-
-
 def _gemini_embed_batch(texts: list[str], input_type: str) -> list[list[float]]:
     """Embed one text per call (Vertex takes a single input) and L2-normalise the reduced vectors."""
+    from google import genai
     from google.genai import types
 
+    # A client per batch: a shared one gets closed under concurrent requests.
+    # Vertex AI project and region come from the GOOGLE_* env vars.
+    client = genai.Client()
     config = types.EmbedContentConfig(
         task_type="RETRIEVAL_QUERY" if input_type == "query" else "RETRIEVAL_DOCUMENT",
         output_dimensionality=EMBEDDING_DIMENSION,
     )
     vectors = []
     for text in texts:
-        values = _gemini_client().models.embed_content(
+        values = client.models.embed_content(
             model=EMBEDDING_MODEL, contents=text, config=config
         ).embeddings[0].values
         norm = math.sqrt(sum(value * value for value in values)) or 1.0
@@ -90,7 +92,7 @@ def _nvidia_embed_batch(texts: list[str], input_type: str = "passage") -> list[l
 
 
 def embed_query(text: str) -> tuple[dict, list[float]]:
-    sparse_vector = BM25Encoder().default().encode_queries(text)
+    sparse_vector = _bm25().encode_queries(text)
     dense_vector = _embed_batch([text], input_type="query")[0]
     return sparse_vector, dense_vector
 
@@ -103,7 +105,7 @@ def embed(chunks: list[dict]) -> tuple[list[dict], list[list[float]]]:
     texts = [chunk["embed_text"] for chunk in chunks]
     dense_vectors = _embed_batch(texts)
 
-    bm25 = BM25Encoder().default()
+    bm25 = _bm25()
     sparse_vectors = [bm25.encode_documents(text) for text in texts]
     return sparse_vectors, dense_vectors
 
